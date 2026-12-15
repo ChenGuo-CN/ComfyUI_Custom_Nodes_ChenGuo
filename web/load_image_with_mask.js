@@ -1,81 +1,131 @@
 import { app } from "../../scripts/app.js";
 
-function imageURL(value) {
+function imageRef(value) {
     const match = value.match(/^(.*) \[(input|output|temp)\]$/);
     const path = (match?.[1] || value).replaceAll("\\", "/");
     const slash = path.lastIndexOf("/");
-    const query = new URLSearchParams({
+    return {
         filename: path.slice(slash + 1),
         subfolder: slash < 0 ? "" : path.slice(0, slash),
         type: match?.[2] || "input",
-        rand: Date.now().toString(),
-    });
-    return app.api.apiURL(`/view?${query}`);
+    };
 }
 
-function loadImage(url) {
+function imageRoute(value, channel) {
+    const query = new URLSearchParams({ ...imageRef(value), rand: Date.now().toString() });
+    if (channel) query.set("channel", channel);
+    return `/view?${query}`;
+}
+
+function imageURL(value) {
+    return app.api.apiURL(imageRoute(value));
+}
+
+function loadImage(value) {
     return new Promise((resolve, reject) => {
         const image = new Image();
         image.onload = () => resolve(image);
-        image.onerror = () => reject(new Error("图像预览加载失败。"));
-        image.src = url;
+        image.onerror = () => reject(new Error(`无法读取 ${value}`));
+        image.src = imageURL(value);
     });
 }
 
-async function refreshPreview(node) {
-    const token = node.maskPreviewToken = (node.maskPreviewToken || 0) + 1;
-    const imageName = node.widgets.find((widget) => widget.name === "image")?.value;
-    const maskName = node.widgets.find((widget) => widget.name === "mask_image")?.value;
-    if (!imageName) return;
+function canvasBlob(canvas) {
+    return new Promise((resolve, reject) => {
+        canvas.toBlob((blob) => blob ? resolve(blob) : reject(new Error("无法编码遮罩图层。")), "image/png");
+    });
+}
+
+async function uploadLayer(blob, filename, route, originalRef) {
+    const form = new FormData();
+    form.append("image", blob, filename);
+    form.append("type", "input");
+    if (originalRef) form.append("original_ref", JSON.stringify(originalRef));
+    const response = await app.api.fetchApi(route, { method: "POST", body: form });
+    if (!response.ok) throw new Error(`${filename} 上传失败：${response.status} ${response.statusText}`);
+    return response.json();
+}
+
+async function importMask(node) {
+    const imageWidget = node.widgets.find((widget) => widget.name === "image");
+    const maskWidget = node.widgets.find((widget) => widget.name === "mask_image");
+    const sourceName = imageWidget.value;
+    const maskName = maskWidget.value;
+    if (!sourceName || !maskName || maskName === "无") return;
+    const key = `${sourceName}\n${maskName}`;
+    if (node.maskImportingKey === key) return;
+    node.maskImportingKey = key;
+    const token = node.maskImportToken = (node.maskImportToken || 0) + 1;
     try {
-        const image = await loadImage(imageURL(imageName));
-        if (token !== node.maskPreviewToken) return;
-        let preview = image;
-        let previewURL;
-        if (maskName && maskName !== "无") {
-            const mask = await loadImage(imageURL(maskName));
-            if (token !== node.maskPreviewToken) return;
-            if (image.naturalWidth * mask.naturalHeight !== mask.naturalWidth * image.naturalHeight) {
-                throw new Error("遮罩与图像画幅比例不匹配，加载失败。");
-            }
-            const canvas = document.createElement("canvas");
-            canvas.width = image.naturalWidth;
-            canvas.height = image.naturalHeight;
-            const context = canvas.getContext("2d", { willReadFrequently: true });
-            context.drawImage(image, 0, 0);
-            const pixels = context.getImageData(0, 0, canvas.width, canvas.height);
-            const maskCanvas = document.createElement("canvas");
-            maskCanvas.width = canvas.width;
-            maskCanvas.height = canvas.height;
-            const maskContext = maskCanvas.getContext("2d", { willReadFrequently: true });
-            maskContext.imageSmoothingEnabled = false;
-            maskContext.drawImage(mask, 0, 0, canvas.width, canvas.height);
-            const maskPixels = maskContext.getImageData(0, 0, canvas.width, canvas.height).data;
-            for (let i = 0; i < maskPixels.length; i += 4) {
-                const gray = 0.299 * maskPixels[i] + 0.587 * maskPixels[i + 1] + 0.114 * maskPixels[i + 2];
-                if (gray < 128) continue;
-                pixels.data[i] = Math.round(pixels.data[i] * 0.45 + 255 * 0.55);
-                pixels.data[i + 1] = Math.round(pixels.data[i + 1] * 0.45);
-                pixels.data[i + 2] = Math.round(pixels.data[i + 2] * 0.45);
-                pixels.data[i + 3] = 255;
-            }
-            context.putImageData(pixels, 0, 0);
-            const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
-            if (!blob) throw new Error("无法生成遮罩预览。");
-            previewURL = URL.createObjectURL(blob);
-            preview = await loadImage(previewURL);
+        const [source, mask] = await Promise.all([loadImage(sourceName), loadImage(maskName)]);
+        if (token !== node.maskImportToken) return;
+        if (source.naturalWidth * mask.naturalHeight !== mask.naturalWidth * source.naturalHeight) {
+            throw new Error("遮罩与图像画幅比例不匹配，加载失败。");
         }
-        if (token !== node.maskPreviewToken) {
-            if (previewURL) URL.revokeObjectURL(previewURL);
-            return;
+
+        const width = source.naturalWidth;
+        const height = source.naturalHeight;
+        const sourceCanvas = document.createElement("canvas");
+        sourceCanvas.width = width;
+        sourceCanvas.height = height;
+        const sourceContext = sourceCanvas.getContext("2d", { willReadFrequently: true });
+        sourceContext.drawImage(source, 0, 0);
+        const sourcePixels = sourceContext.getImageData(0, 0, width, height).data;
+
+        const maskCanvas = document.createElement("canvas");
+        maskCanvas.width = width;
+        maskCanvas.height = height;
+        const maskContext = maskCanvas.getContext("2d", { willReadFrequently: true });
+        maskContext.imageSmoothingEnabled = false;
+        maskContext.drawImage(mask, 0, 0, width, height);
+        const maskPixels = maskContext.getImageData(0, 0, width, height);
+        for (let i = 0; i < maskPixels.data.length; i += 4) {
+            const gray = 0.299 * maskPixels.data[i] + 0.587 * maskPixels.data[i + 1] + 0.114 * maskPixels.data[i + 2];
+            maskPixels.data[i] = 0;
+            maskPixels.data[i + 1] = 0;
+            maskPixels.data[i + 2] = 0;
+            maskPixels.data[i + 3] = Math.min(sourcePixels[i + 3], gray >= 128 ? 0 : 255);
         }
-        if (node.maskPreviewURL) URL.revokeObjectURL(node.maskPreviewURL);
-        node.maskPreviewURL = previewURL;
+        maskContext.putImageData(maskPixels, 0, 0);
+        const blankCanvas = document.createElement("canvas");
+        blankCanvas.width = width;
+        blankCanvas.height = height;
+        const [alphaBlob, blankBlob] = await Promise.all([canvasBlob(maskCanvas), canvasBlob(blankCanvas)]);
+        if (token !== node.maskImportToken) return;
+
+        const stamp = `${Date.now()}${Math.floor(Math.random() * 1000).toString().padStart(3, "0")}`;
+        const originalRef = imageRef(sourceName);
+        const rgbResponse = await app.api.fetchApi(imageRoute(sourceName, "rgb"));
+        if (!rgbResponse.ok) throw new Error("无法读取原图颜色图层。");
+        const rgbBlob = await rgbResponse.blob();
+        if (token !== node.maskImportToken) return;
+        await uploadLayer(alphaBlob, `clipspace-mask-${stamp}.png`, "/upload/mask", originalRef);
+        await uploadLayer(blankBlob, `clipspace-paint-${stamp}.png`, "/upload/image");
+        await uploadLayer(rgbBlob, `clipspace-painted-${stamp}.png`, "/upload/image");
+        const uploaded = await uploadLayer(alphaBlob, `clipspace-painted-masked-${stamp}.png`, "/upload/mask", originalRef);
+        if (token !== node.maskImportToken) return;
+
+        const name = `${uploaded.name} [input]`;
+        const preview = await loadImage(name);
+        if (token !== node.maskImportToken) return;
+        if (!imageWidget.options.values.includes(name)) imageWidget.options.values.push(name);
+        maskWidget.value = "无";
+        node.applyingMask = true;
+        try {
+            imageWidget.value = name;
+            imageWidget.callback?.(name);
+        } finally {
+            node.applyingMask = false;
+        }
+        node.properties.image = name;
         node.imgs = [preview];
         node.imageIndex = 0;
+        node.graph?.change();
         node.setDirtyCanvas(true, true);
     } catch (error) {
-        if (token === node.maskPreviewToken) alert(`遮罩预览失败：${error.message}`);
+        if (token === node.maskImportToken) alert(`遮罩加载失败：${error.message}`);
+    } finally {
+        if (node.maskImportingKey === key) node.maskImportingKey = null;
     }
 }
 
@@ -95,15 +145,16 @@ app.registerExtension({
             const imageCallback = image.callback;
             image.callback = (...args) => {
                 const result = imageCallback?.apply(image, args);
-                if (!this.maskPreviewReady) return result;
-                mask.value = "无";
-                refreshPreview(this);
+                if (this.maskImportReady && !this.applyingMask) {
+                    this.maskImportToken = (this.maskImportToken || 0) + 1;
+                    mask.value = "无";
+                }
                 return result;
             };
             const maskCallback = mask.callback;
             mask.callback = (...args) => {
                 const result = maskCallback?.apply(mask, args);
-                refreshPreview(this);
+                if (this.maskImportReady) importMask(this);
                 return result;
             };
             this.addWidget("button", "上传遮罩", null, () => {
@@ -124,7 +175,6 @@ app.registerExtension({
                         if (!mask.options.values.includes(name)) mask.options.values.push(name);
                         mask.value = name;
                         mask.callback?.(name);
-                        this.graph?.change();
                     } catch (error) {
                         alert(`遮罩上传失败：${error.message}`);
                     }
@@ -132,25 +182,21 @@ app.registerExtension({
                 picker.click();
             }, { serialize: false });
             setTimeout(() => {
-                this.maskPreviewReady = true;
-                refreshPreview(this);
+                this.maskImportReady = true;
+                if (mask.value !== "无") importMask(this);
             }, 0);
             return result;
         };
         const configured = nodeType.prototype.onConfigure;
         nodeType.prototype.onConfigure = function() {
-            this.maskPreviewReady = false;
+            this.maskImportReady = false;
             const result = configured?.apply(this, arguments);
             setTimeout(() => {
-                this.maskPreviewReady = true;
-                refreshPreview(this);
+                this.maskImportReady = true;
+                const mask = this.widgets.find((widget) => widget.name === "mask_image");
+                if (mask.value !== "无") importMask(this);
             }, 0);
             return result;
-        };
-        const removed = nodeType.prototype.onRemoved;
-        nodeType.prototype.onRemoved = function() {
-            if (this.maskPreviewURL) URL.revokeObjectURL(this.maskPreviewURL);
-            return removed?.apply(this, arguments);
         };
     },
 });

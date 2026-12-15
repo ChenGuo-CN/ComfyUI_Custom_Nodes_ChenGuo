@@ -1,9 +1,4 @@
-import hashlib
 import os
-
-import numpy as np
-import torch
-from PIL import Image, ImageOps
 
 import folder_paths
 from nodes import LoadImage
@@ -28,40 +23,17 @@ class ChenGuoLoadImageWithMask(LoadImage):
     CATEGORY = "ChenGuo/图像"
 
     def load_image(self, image, mask_image="无"):
-        pixels, drawn_mask = super().load_image(image)
-        if mask_image == "无":
-            return pixels, drawn_mask
-
-        mask_path = folder_paths.get_annotated_filepath(mask_image)
-        with Image.open(mask_path) as file:
-            mask = ImageOps.exif_transpose(file).convert("L")
-
-        width, height = pixels.shape[2], pixels.shape[1]
-        mask_width, mask_height = mask.size
-        if mask_width * height != width * mask_height:
-            raise ValueError(f"遮罩画幅比例与图像不匹配：图像 {width}x{height}，遮罩 {mask_width}x{mask_height}。")
-        if mask.size != (width, height):
-            mask = mask.resize((width, height), Image.Resampling.NEAREST)
-        binary = np.asarray(mask) >= 128
-        result = torch.from_numpy(binary.copy()).to(device=pixels.device, dtype=pixels.dtype).unsqueeze(0)
-        if drawn_mask.shape == result.shape:
-            result = torch.maximum(result, drawn_mask)
-        return pixels, result
+        return super().load_image(image)
 
     @classmethod
     def IS_CHANGED(cls, image, mask_image="无"):
-        digest = hashlib.sha256(super().IS_CHANGED(image).encode())
-        if mask_image != "无":
-            mask_path = folder_paths.get_annotated_filepath(mask_image)
-            with open(mask_path, "rb") as file:
-                digest.update(file.read())
-        return digest.hexdigest()
+        return super().IS_CHANGED(image)
 
     @classmethod
     def VALIDATE_INPUTS(cls, image, mask_image="无"):
         valid = super().VALIDATE_INPUTS(image)
         if valid is not True:
             return valid
-        if mask_image != "无" and not folder_paths.exists_annotated_filepath(mask_image):
-            return f"无效的遮罩文件：{mask_image}"
+        if mask_image != "无":
+            return "遮罩尚未导入 MaskEditor，请重新选择遮罩文件。"
         return True
