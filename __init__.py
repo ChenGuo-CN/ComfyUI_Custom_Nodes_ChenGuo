@@ -5,6 +5,7 @@ import scipy.ndimage
 import torch
 import torch.nn.functional as F
 from .preset_prompt import ChenGuoPresetPrompt
+from .load_image_with_mask import ChenGuoLoadImageWithMask
 
 
 def _resize(image, height, width):
@@ -606,6 +607,7 @@ NODE_CLASS_MAPPINGS = {
     "ChenGuoMaskTileSEGS": ChenGuoMaskTileSEGS,
     "ChenGuoBooleanSelector": ChenGuoBooleanSelector,
     "ChenGuoPresetPrompt": ChenGuoPresetPrompt,
+    "ChenGuoLoadImageWithMask": ChenGuoLoadImageWithMask,
 }
 NODE_DISPLAY_NAME_MAPPINGS = {
     "ChenGuoPrepareOutpaintCanvas": "ChenGuo+自动画布比例适配与补边遮罩",
@@ -616,5 +618,6 @@ NODE_DISPLAY_NAME_MAPPINGS = {
 }
 
 NODE_DISPLAY_NAME_MAPPINGS["ChenGuoPresetPrompt"] = "ChenGuo+预设提示词"
+NODE_DISPLAY_NAME_MAPPINGS["ChenGuoLoadImageWithMask"] = "ChenGuo+加载图像与已有遮罩"
 
 WEB_DIRECTORY = "./web"
