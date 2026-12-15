@@ -33,10 +33,11 @@ function isPaintedImage(value) {
 async function applyMask(node) {
     const imageWidget = node.widgets.find((widget) => widget.name === "image");
     const maskWidget = node.widgets.find((widget) => widget.name === "mask_image");
+    const sourceWidget = node.widgets.find((widget) => widget.name === "source_image");
     const maskName = maskWidget?.value;
     if (!imageWidget || !maskName || maskName === "无") return;
     if (isCombinedImage(imageWidget.value) && !node.maskChanged) return;
-    const sourceName = node.properties.maskSourceImage || imageWidget.value;
+    const sourceName = sourceWidget.value || imageWidget.value;
     const token = node.maskToken = (node.maskToken || 0) + 1;
     node.isUploading = true;
     node.setDirtyCanvas(true, true);
@@ -77,7 +78,7 @@ async function applyMask(node) {
         if (token !== node.maskToken) return;
         const name = uploaded.subfolder ? `${uploaded.subfolder}/${uploaded.name} [input]` : uploaded.name;
         if (!imageWidget.options.values.includes(name)) imageWidget.options.values.push(name);
-        node.properties.maskSourceImage = sourceName;
+        sourceWidget.value = sourceName;
         node.maskChanged = false;
         node.applyingMask = true;
         imageWidget.value = name;
@@ -107,6 +108,8 @@ app.registerExtension({
             const result = created?.apply(this, arguments);
             const image = this.widgets.find((widget) => widget.name === "image");
             const mask = this.widgets.find((widget) => widget.name === "mask_image");
+            const source = this.widgets.find((widget) => widget.name === "source_image");
+            source.hidden = true;
             const imageUpload = this.widgets.find((widget) => widget.name === "upload");
             if (imageUpload) imageUpload.label = "上传图像";
 
@@ -116,12 +119,11 @@ app.registerExtension({
                 if (this.applyingMask) return result;
                 if (isPaintedImage(image.value)) {
                     mask.value = "无";
-                    delete this.properties.maskSourceImage;
                 } else if (!isCombinedImage(image.value) && mask.value !== "无") {
-                    this.properties.maskSourceImage = image.value;
+                    source.value = image.value;
                     applyMask(this);
                 } else if (mask.value === "无") {
-                    delete this.properties.maskSourceImage;
+                    source.value = "";
                 }
                 return result;
             };
@@ -131,11 +133,11 @@ app.registerExtension({
                 this.maskChanged = true;
                 if (mask.value === "无") {
                     this.maskToken = (this.maskToken || 0) + 1;
-                    if (isCombinedImage(image.value) && this.properties.maskSourceImage) {
-                        image.value = this.properties.maskSourceImage;
+                    if ((isCombinedImage(image.value) || isPaintedImage(image.value)) && source.value) {
+                        image.value = source.value;
                         image.callback?.(image.value);
                     }
-                    delete this.properties.maskSourceImage;
+                    source.value = "";
                 } else {
                     applyMask(this);
                 }
@@ -171,7 +173,12 @@ app.registerExtension({
         const configured = nodeType.prototype.onConfigure;
         nodeType.prototype.onConfigure = function() {
             const result = configured?.apply(this, arguments);
-            setTimeout(() => applyMask(this), 0);
+            setTimeout(() => {
+                const source = this.widgets.find((widget) => widget.name === "source_image");
+                if (!source.value && this.properties.maskSourceImage) source.value = this.properties.maskSourceImage;
+                delete this.properties.maskSourceImage;
+                applyMask(this);
+            }, 0);
             return result;
         };
     },
